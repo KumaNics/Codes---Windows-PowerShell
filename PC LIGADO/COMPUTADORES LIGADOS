@@ -1,135 +1,148 @@
 <#
 .SYNOPSIS
-    GERA ".XLSX" DOS COMPUTADORES LIGADOS
+    GERA "CSV" DOS COMPUTADORES LIGADOS E FORÇA O DESLIGAMENTO NO TEMPO X.
 #>
 
 # ======================================================================================================#
-#                                         CONFIGURAÇÕES                                                 #
+#                                               CONFIGURAÇÕES                                           #
 # ======================================================================================================#
 
 Import-Module ImportExcel -ErrorAction Stop
 
-$limiteDias = [INSIRA AQUI]
-$ouAlvoComputadores = "[INSIRA AQUI]"
-$OutputFile = "[INSIRA AQUI]"
+# VARIÁVEL DE LIMITE HORAS
+$limiteHoras = [INSIRA O LIMITE]
+$ouAlvoComputadores = [INSIRA A OU ESPECIFICA DO AD]
+$OutputFile = [INSIRA O LOCAL DE SAÍDA DO ARQUIVO]
 
 # IMPORT DO AD
 try {
-    Import-Module ActiveDirectory -ErrorAction Stop
+    Import-Module ActiveDirectory -ErrorAction Stop
 } catch {
-    Write-Host "Erro ao carregar o módulo ActiveDirectory: $_" -ForegroundColor Red
-    Write-Host "O script continuará, mas não conseguirá obter o nome completo ou e-mail do usuário." -ForegroundColor Yellow
+    Write-Host "Erro ao carregar o módulo ActiveDirectory: $_" -ForegroundColor Red
+    Write-Host "O script continuará, mas não conseguirá obter o nome completo ou e-mail do usuário." -ForegroundColor Yellow
 }
 
 $dataAtual = Get-Date
 
 # ======================================================================================================#
-#                                     BUSCA COMPUTADORES DA OU                                          #
+#                                       BUSCA COMPUTADORES DA OU                                        #
 # ======================================================================================================#
 
 try {
-    Write-Host "Buscando computadores na OU '$ouAlvoComputadores'..." -ForegroundColor Cyan
-    $computadores = Get-ADComputer -Filter 'Enabled -eq $true' -SearchBase $ouAlvoComputadores -ErrorAction Stop | Select-Object Name
+    Write-Host "Buscando computadores na OU '$ouAlvoComputadores'..." -ForegroundColor Cyan
+    $computadores = Get-ADComputer -Filter 'Enabled -eq $true' -SearchBase $ouAlvoComputadores -ErrorAction Stop | Select-Object Name
 } catch {
-    Write-Error "ERRO: Não foi possível encontrar a OU '$ouAlvoComputadores'. Verifique o caminho."
-    return
+    Write-Error "ERRO: Não foi possível encontrar a OU '$ouAlvoComputadores'. Verifique o caminho."
+    return
 }
 
 if ($null -eq $computadores -or $computadores.Count -eq 0) {
-    Write-Host "Nenhum computador encontrado na OU '$ouAlvoComputadores'. Encerrando o script." -ForegroundColor Yellow
-    return
+    Write-Host "Nenhum computador encontrado na OU '$ouAlvoComputadores'. Encerrando o script." -ForegroundColor Yellow
+    return
 }
 
 # COLETA E ARMAZENA DADOS
 $relatorio = foreach ($computador in $computadores) {
 
-    $nomeComputador = $computador.Name
-    $nomeCompleto = 'N/A'
-    $email = 'N/A'
-    $diasLigado = 'N/A'
+    $nomeComputador = $computador.Name
+    $nomeCompleto = 'N/A'
+    $email = 'N/A'
+    $horasLigado = 'N/A'
     $status = 'N/A'
 
-    Write-Host "Verificando $nomeComputador..." -ForegroundColor Cyan
+    Write-Host "Verificando $nomeComputador..." -ForegroundColor Cyan
 
-    # VERIFICA PING
-    if (Test-Connection -ComputerName $nomeComputador -Count 1 -Quiet) {
-        try {
-            # PEGA O TEMPO DE ATIVIDADE
+    # VERIFICA PING
+    if (Test-Connection -ComputerName $nomeComputador -Count 1 -Quiet) {
+        try {
+            # PEGA O TEMPO DE ATIVIDADE
             $infoOS = Get-CimInstance -ClassName Win32_OperatingSystem -ComputerName $nomeComputador -ErrorAction Stop
-            $ultimoBoot = $infoOS.LastBootUpTime
-            $uptime = $dataAtual - $ultimoBoot
-            $diasLigado = [math]::Round($uptime.TotalDays, 1)
+            $ultimoBoot = $infoOS.LastBootUpTime
+            $uptime = $dataAtual - $ultimoBoot
+            $horasLigado = [math]::Round($uptime.TotalHours, 1)
 
-            # CALCULA STATUS
-            $status = if ($diasLigado -ge $limiteDias) { 'True' } else { 'False' }
+            # STATUS PARA DESLIGAMENTO
+            $status = if ($horasLigado -ge $limiteHoras) { 'True' } else { 'False' }
 
-            # PEGA O NOME DO ÚLTIMO USUÁRIO LOGADO
-            $infoSistema = Get-CimInstance -ClassName Win32_ComputerSystem -ComputerName $nomeComputador -ErrorAction Stop
-            $usuarioLogado = $infoSistema.UserName
+            # LOGICA DESLIGAMENTO -- INICIO --
+            if ($horasLigado -ge $limiteHoras) {
+                Write-Host "ATENÇÃO: $nomeComputador está ligado há $($horasLigado.ToString('F1')) horas (Limite: $limiteHoras). Iniciando desligamento forçado." -ForegroundColor Red
+                try {
+                    Stop-Computer -ComputerName $nomeComputador -Force -ErrorAction Stop
+                    Write-Host "Comando de desligamento enviado para $nomeComputador." -ForegroundColor Green
+                } catch {
+                    Write-Host "ERRO: Falha ao enviar comando de desligamento para $nomeComputador. $_" -ForegroundColor Yellow
+                }
+            }
+            # LOGICA DESLIGAMENTO -- FIM --
 
-            if ($null -ne $usuarioLogado) {
-                $username = $usuarioLogado -replace '.*\\',''
+            # PEGA O NOME DO ÚLTIMO USUÁRIO LOGADO
+            $infoSistema = Get-CimInstance -ClassName Win32_ComputerSystem -ComputerName $nomeComputador -ErrorAction Stop
+            $usuarioLogado = $infoSistema.UserName
 
-                # BUSCA NOME COMPLETO E E-MAIL
-                if (Get-Module ActiveDirectory) {
-                    $userInfo = Get-ADUser -Identity $username -Properties DisplayName, Mail -ErrorAction SilentlyContinue
-                    if ($null -ne $userInfo) {
-                        $nomeCompleto = $userInfo.DisplayName
-                        $email = $userInfo.Mail
-                    } else {
-                        $nomeCompleto = 'Usuário não encontrado no AD'
-                        $email = 'Não encontrado no AD'
-                    }
+            if ($null -ne $usuarioLogado) {
+                $username = $usuarioLogado -replace '.*\\',''
 
-                } else {
-                    $nomeCompleto = 'Não disponível (módulo AD não carregado)'
-                    $email = 'Não disponível (módulo AD não carregado)'
-                }
-            } else {
-                $nomeCompleto = 'Nenhum usuário logado'
-                $email = 'Nenhum usuário logado'
-                $diasLigado = 'N/A'
-                $status = 'N/A'
-            }
-        }
-        catch {
-            $diasLigado = 'Erro'
-            $nomeCompleto = 'Erro ao coletar dados'
-            $email = 'Erro ao coletar dados'
-            $status = 'N/A'
-        }
-    } else {
-        $nomeCompleto = 'Offline'
-        $email = 'Offline'
-        $diasLigado = 'N/A'
-        $status = 'N/A'
-    }
+                # BUSCA NOME COMPLETO E E-MAIL
+                if (Get-Module ActiveDirectory) {
+                    $userInfo = Get-ADUser -Identity $username -Properties DisplayName, Mail -ErrorAction SilentlyContinue
+                    if ($null -ne $userInfo) {
+                        $nomeCompleto = $userInfo.DisplayName
+                        $email = $userInfo.Mail
+                    } else {
+                        $nomeCompleto = 'Usuário não encontrado no AD'
+                        $email = 'Não encontrado no AD'
+                    }
 
-    # SAIDA
-    [PSCustomObject]@{
-        'Computador'          = $nomeComputador
-        'Nome_Completo'       = $nomeCompleto
-        'E-mail'              = $email
-        'Dias_Sem_Desligar'   = $diasLigado
-        'Status'              = $status
-    }
+                } else {
+                    $nomeCompleto = 'Não disponível (módulo AD não carregado)'
+                    $email = 'Não disponível (módulo AD não carregado)'
+                }
+            } else {
+                $nomeCompleto = 'Nenhum usuário logado'
+                $email = 'Nenhum usuário logado'
+                $horasLigado = 'N/A'
+                $status = 'N/A'
+            }
+        }
+        catch {
+            $horasLigado = 'Erro'
+            $nomeCompleto = 'Erro ao coletar dados'
+            $email = 'Erro ao coletar dados'
+            $status = 'N/A'
+        }
+    } else {
+        $nomeCompleto = 'Offline'
+        $email = 'Offline'
+        $horasLigado = 'N/A'
+        $status = 'N/A'
+    }
+
+    # SAIDA
+    [PSCustomObject]@{
+        'Computador'         = $nomeComputador
+        'Nome_Completo'      = $nomeCompleto
+        'E-mail'             = $email
+        'Horas_Sem_Desligar' = $horasLigado
+        'Status'             = $status
+    }
 }
 
 # ======================================================================================================#
-#                                      EXPORTAÇÃO E EXIBIÇÃO                                            #
+#                                        EXPORTAÇÃO E EXIBIÇÃO                                          #
 # ======================================================================================================#
 
 try {
-    # 1. Converte o relatório para CSV com aspas e delimitador
+    # 1 - CONVERTE O CSV COM ASPAS
     $relatorioCSV = $relatorio | ConvertTo-Csv -NoTypeInformation -Delimiter ';'
 
-    # 2. Junta todas as linhas em uma única string, separadas por quebra de linha
+    # 2 - JUNTA TOADS AS LINHAS EM UMA STRING, SEPARA POR QUEBRA DE LINHA
     $conteudoCSV = $relatorioCSV | Out-String
 
-    # 3. Substitui todas as aspas duplas por nada
+    # 3 - SUBSTITUI AS ASPAS DUPLAS
     $conteudoCSV_SemAspas = $conteudoCSV.Replace('"', '')
 
-    # 4. Salva a string final no arquivo
+    # 4 - SALVA A STRING FINAL
     $conteudoCSV_SemAspas | Out-File -FilePath $OutputFile -Encoding UTF8
 
     Write-Host "`nRelatório salvo com sucesso em: '$OutputFile'" -ForegroundColor Green
